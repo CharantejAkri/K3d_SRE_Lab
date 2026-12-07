@@ -1,12 +1,24 @@
-# Deploy as a single-replica Deployment instead of a DaemonSet so it doesn't run on every node
+# ------------------------------------------------------------------------------
+# 1. DEPLOYMENT SHAPE
+# Run the OpenTelemetry Collector as a single central Pod (Deployment)
+# instead of a DaemonSet on every node, keeping our K3d lab lightweight.
+# ------------------------------------------------------------------------------
 mode: deployment
 replicaCount: 1
 
-# Use the slim core collector image rather than otelcol-contrib to save disk/tmpfs and RAM
+# ------------------------------------------------------------------------------
+# 2. CONTAINER IMAGE
+# Use the slim core OpenTelemetry Collector image (smaller footprint than
+# otel/opentelemetry-collector-contrib).
+# ------------------------------------------------------------------------------
 image:
   repository: otel/opentelemetry-collector
 
-# Disable heavy built-in presets so we don't duplicate node metrics/logs or add extra pods
+# ------------------------------------------------------------------------------
+# 3. HELM CHART PRESETS (DISABLED)
+# Turn off built-in node/cluster metric and log scrapers so the Collector
+# does not duplicate work or consume extra CPU/RAM in our K3d cluster.
+# ------------------------------------------------------------------------------
 presets:
   logsCollection:
     enabled: false
@@ -21,7 +33,11 @@ presets:
   kubernetesAttributes:
     enabled: false
 
-# Keep CPU and memory small so the pod stays lightweight on your K3d cluster
+# ------------------------------------------------------------------------------
+# 4. RESOURCE REQUESTS & LIMITS
+# Reserve 50m CPU / 64Mi RAM at startup and cap usage at 200m CPU / 128Mi RAM
+# so the Pod stays stable without starving other monitoring components.
+# ------------------------------------------------------------------------------
 resources:
   requests:
     cpu: 50m
@@ -30,50 +46,61 @@ resources:
     cpu: 200m
     memory: 128Mi
 
-# Collector pipeline: receive OTLP -> protect memory & batch -> export logs to Loki + debug
+# ------------------------------------------------------------------------------
+# 5. COLLECTOR PIPELINE CONFIGURATION
+# Defines how telemetry enters (receivers), gets processed (processors),
+# and leaves (exporters) via wired pipelines.
+# ------------------------------------------------------------------------------
 config:
+  # ----------------------------------------------------------------------------
+  # 5A. RECEIVERS (ENTRY DOORS)
+  # Accept incoming OpenTelemetry (OTLP) data from our API apps on:
+  # - Port 4317 for gRPC traffic
+  # - Port 4318 for HTTP traffic
+  # ----------------------------------------------------------------------------
   receivers:
     otlp:
       protocols:
-        # Listen for OpenTelemetry gRPC traffic on port 4317
         grpc:
           endpoint: 0.0.0.0:4317
-        # Listen for OpenTelemetry HTTP traffic on port 4318
         http:
           endpoint: 0.0.0.0:4318
 
+  # ----------------------------------------------------------------------------
+  # 5B. PROCESSORS (SAFETY & BATCHING)
+  # - memory_limiter: Drops/throttles data before RAM hits the 128Mi limit (OOM).
+  # - batch: Groups spans together every 5s (or 512 spans) for efficient export.
+  # ----------------------------------------------------------------------------
   processors:
-    # Drop/backpressure telemetry before the container hits its memory limit
     memory_limiter:
       check_interval: 1s
       limit_mib: 96
       spike_limit_mib: 24
-    # Group telemetry into batches to reduce network/CPU overhead
     batch:
       timeout: 5s
       send_batch_size: 512
 
+  # ----------------------------------------------------------------------------
+  # 5C. EXPORTERS (DESTINATIONS)
+  # - debug: Prints brief trace summaries to Collector Pod logs for quick checks.
+  # - otlp_grpc/tempo: Sends spans over gRPC to Tempo's Kubernetes Service
+  #   (tempo.monitoring.svc.cluster.local:4317) without TLS inside the lab.
+  # ----------------------------------------------------------------------------
   exporters:
-    # Print incoming telemetry summaries to pod stdout for easy lab inspection
     debug:
       verbosity: basic
-    # Send OTLP logs directly to Loki's native OTLP HTTP endpoint (bypasses gateway)
-    otlphttp/loki:
-      endpoint: http://loki.monitoring.svc.cluster.local:3100/otlp
+    otlp_grpc/tempo:
+      endpoint: tempo.monitoring.svc.cluster.local:4317
       tls:
         insecure: true
 
+  # ----------------------------------------------------------------------------
+  # 5D. SERVICE PIPELINES (WIRING EVERYTHING TOGETHER)
+  # Connects the flow: OTLP Receiver -> Memory Limiter -> Batch -> Tempo & Debug
+  # ----------------------------------------------------------------------------
   service:
     pipelines:
       traces:
         receivers: [otlp]
         processors: [memory_limiter, batch]
-        exporters: [debug]
-      metrics:
-        receivers: [otlp]
-        processors: [memory_limiter, batch]
-        exporters: [debug]
-      logs:
-        receivers: [otlp]
-        processors: [memory_limiter, batch]
-        exporters: [otlphttp/loki, debug]
+        exporters: [otlp_grpc/tempo, debug]
