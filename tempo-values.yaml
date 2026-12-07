@@ -1,0 +1,81 @@
+# ------------------------------------------------------------------------------
+# 1. REPLICA COUNT
+# Run Tempo as a single pod (tempo-0) in our K3d lab rather than scaling out
+# across multiple distributed microservices.
+# ------------------------------------------------------------------------------
+replicas: 1
+
+# ------------------------------------------------------------------------------
+# 2. PERSISTENT STORAGE
+# Disable PVCs/external disks so Tempo runs cleanly in K3d without needing
+# extra storage provisioning.
+# ------------------------------------------------------------------------------
+persistence:
+  enabled: false
+
+# ------------------------------------------------------------------------------
+# 3. RESOURCE REQUESTS & LIMITS
+# Reserve 50m CPU / 64Mi RAM at startup and cap usage at 200m CPU / 256Mi RAM
+# so Tempo fits comfortably alongside Grafana and the OTel Collector.
+# ------------------------------------------------------------------------------
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 200m
+    memory: 256Mi
+
+# ------------------------------------------------------------------------------
+# 4. TEMPO CORE SETTINGS
+# Configures trace retention, incoming OTLP ports, and local trace storage.
+# ------------------------------------------------------------------------------
+tempo:
+  # Automatically expire stored traces after 1 hour to keep demo memory/disk low.
+  retention: 1h
+
+  # ----------------------------------------------------------------------------
+  # 4A. TRACE RECEIVERS (INGESTION DOORS)
+  # Listen for incoming trace spans from the OTel Collector on:
+  # - Port 4317 for gRPC
+  # - Port 4318 for HTTP
+  # ----------------------------------------------------------------------------
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: "0.0.0.0:4317"
+        http:
+          endpoint: "0.0.0.0:4318"
+
+  # ----------------------------------------------------------------------------
+  # 4B. STORAGE & WAL
+  # - wal: Write-Ahead Log (/var/tempo/wal) for safely staging incoming spans.
+  # - local: Trace blocks (/var/tempo/traces) stored on the container filesystem.
+  # ----------------------------------------------------------------------------
+  storage:
+    trace:
+      backend: local
+      local:
+        path: /var/tempo/traces
+      wal:
+        path: /var/tempo/wal
+
+# ------------------------------------------------------------------------------
+# 5. KUBERNETES SERVICE (QUERY & INGEST ENDPOINT)
+# Expose Tempo internally as a ClusterIP Service on port 3200 so Grafana can
+# query traces at http://tempo.monitoring.svc.cluster.local:3200.
+# ------------------------------------------------------------------------------
+service:
+  type: ClusterIP
+  port: 3200
+
+# ------------------------------------------------------------------------------
+# 6. OPTIONAL EXTRAS (DISABLED)
+# Turn off extra query/monitoring components to keep the lab setup minimal.
+# ------------------------------------------------------------------------------
+tempoQuery:
+  enabled: false
+
+serviceMonitor:
+  enabled: false
